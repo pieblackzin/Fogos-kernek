@@ -1,1 +1,78 @@
+name: Kernel Sedona (fogos)
 
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Liberar espaco em disco
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Instalar dependencias
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git curl clang-18 lld-18 llvm-18 pahole bc bison flex \
+            libssl-dev libelf-dev python3 python3-venv rsync zip cpio kmod
+
+      - name: Instalar repo
+        run: |
+          mkdir -p "$HOME/bin"
+          curl -fL https://storage.googleapis.com/git-repo-downloads/repo -o "$HOME/bin/repo"
+          chmod +x "$HOME/bin/repo"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+          git config --global user.name "builder"
+          git config --global user.email "builder@example.com"
+          git config --global color.ui false
+
+      - name: Baixar fontes
+        run: |
+          mkdir sedona-kernel && cd sedona-kernel
+          repo init --depth=1 -u https://github.com/Motorola-Sedona61/kernel_manifest.git -b main
+          repo sync -c -j4 --no-tags --no-clone-bundle
+          df -h /
+
+      - name: Compilar
+        run: |
+          set -o pipefail
+          python3 -m venv "$HOME/venv"
+          source "$HOME/venv/bin/activate"
+          cd sedona-kernel
+          ./build/setup.sh
+          ./build.sh FOGOS --llvm /usr/lib/llvm-18/bin --jobs "$(nproc)" 2>&1 | tee ../fogos-build.log
+
+      - name: Comparar com a config do aparelho
+        run: |
+          IMG=sedona-kernel/prebuilt/FOGOS/6.1/Image
+          EXTRACT=$(find sedona-kernel -type f -path '*/scripts/extract-ikconfig' | head -n1)
+          bash "$EXTRACT" "$IMG" > config-build.txt
+          diff <(grep '^CONFIG_' config-atual.txt | sort) \
+               <(grep '^CONFIG_' config-build.txt | sort) > diff-config.txt || true
+          cat diff-config.txt
+
+      - name: Enviar comparacao
+        uses: actions/upload-artifact@v4
+        with:
+          name: diff-config
+          path: diff-config.txt
+
+      - name: Enviar resultado
+        uses: actions/upload-artifact@v4
+        with:
+          name: fogos-6.1-kernel
+          path: sedona-kernel/prebuilt/FOGOS/6.1/
+          if-no-files-found: error
+
+      - name: Enviar log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: log-build
+          path: fogos-build.log
+          if-no-files-found: ignore
